@@ -991,6 +991,56 @@
       const pad2 = (n) => String(n).padStart(2, '0');
       const ymdOf = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
       const hmOf = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+
+      // ---- Drag-to-move for daily view events ----
+      const [dragPreview, setDragPreview] = useState(null);
+      const dragRef = useRef(null);
+      const suppressClickRef = useRef(false);
+      const moveEventBy = (ev, deltaMin) => {
+        const s0 = new Date(ev.startDateTime);
+        const e0 = new Date(ev.endDateTime);
+        const durMin = (e0 - s0) / 60000;
+        const startMin0 = s0.getHours() * 60 + s0.getMinutes();
+        const startMin = Math.max(0, Math.min(1440 - durMin, startMin0 + deltaMin));
+        const start = new Date(s0.getFullYear(), s0.getMonth(), s0.getDate(), 0, startMin);
+        const end = new Date(start.getTime() + durMin * 60000);
+        return { ...ev, startDateTime: start, endDateTime: end,
+          startDate: ymdOf(start), startTime: hmOf(start), endDate: ymdOf(end), endTime: hmOf(end) };
+      };
+      useEffect(() => {
+        const onMove = (e) => {
+          const d = dragRef.current;
+          if (!d) return;
+          const dy = e.clientY - d.startY;
+          if (!d.moved && Math.abs(dy) < 4) return;
+          d.moved = true;
+          // 40px = 30 min; snap to 15 min
+          d.delta = Math.round((dy * 0.75) / 15) * 15;
+          setDragPreview({ id: d.id, delta: d.delta });
+        };
+        const onUp = () => {
+          const d = dragRef.current;
+          dragRef.current = null;
+          setDragPreview(null);
+          if (!d || !d.moved) return;
+          suppressClickRef.current = true;
+          setTimeout(() => { suppressClickRef.current = false; }, 50);
+          if (d.delta && d.delta !== 0) {
+            const delta = d.delta;
+            setEvents(prev => prev.map(ev => ev.id === d.id ? moveEventBy(ev, delta) : ev));
+          }
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+        return () => {
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+        };
+      }, []);
+      const startTimerFor = (title, categoryId) => {
+        try { localStorage.setItem('timewise_last_category', categoryId || ''); } catch (e) { /* ignore */ }
+        setActiveTimer({ title: title || 'Untitled work', categoryId: categoryId || '', startedAt: Date.now() });
+      };
       const fmtElapsed = (ms) => {
         const s = Math.max(0, Math.floor(ms / 1000));
         return `${pad2(Math.floor(s / 3600))}:${pad2(Math.floor((s % 3600) / 60))}:${pad2(s % 60)}`;
@@ -4570,7 +4620,7 @@
         const getEventPosition = (event) => {
           const start = new Date(event.startDateTime);
           const end = new Date(event.endDateTime);
-          const startMinutes = start.getHours() * 60 + start.getMinutes();
+          const startMinutes = start.getHours() * 60 + start.getMinutes() + (dragPreview && dragPreview.id === event.id ? dragPreview.delta : 0);
           const duration = (end - start) / (1000 * 60);
 
           return {
@@ -4951,7 +5001,13 @@
                           borderLeftColor: baseColor,
                           background: background
                         }}
+                        onMouseDown={(e) => {
+                          if (isSelectMode || e.button !== 0) return;
+                          e.preventDefault();
+                          dragRef.current = { id: event.id, startY: e.clientY, delta: 0, moved: false };
+                        }}
                         onClick={(e) => {
+                          if (suppressClickRef.current) { e.stopPropagation(); return; }
                           if (isSelectMode) {
                             // Selection mode: toggle selection
                             e.stopPropagation();
@@ -4983,6 +5039,15 @@
                         }}
                         title={isSelectMode ? 'Click to select/deselect' : (isPlanned ? 'Click to mark as complete or edit' : 'Click to edit')}
                       >
+                        {!isSelectMode && !activeTimer && (
+                          <button
+                            type="button"
+                            title="开始计时"
+                            onMouseDown={e => e.stopPropagation()}
+                            onClick={e => { e.stopPropagation(); startTimerFor(event.title, event.categoryId); }}
+                            style={{ position: 'absolute', bottom: '4px', right: '4px', width: '24px', height: '24px', borderRadius: '50%', border: 'none', background: 'rgba(255,252,245,.9)', color: '#8a6a3f', cursor: 'pointer', fontSize: '11px', zIndex: 10, boxShadow: '0 1px 3px rgba(0,0,0,.2)' }}
+                          >▶</button>
+                        )}
                         {/* Checkbox in select mode */}
                         {isSelectMode && (
                           <div style={{
@@ -7276,6 +7341,7 @@
             )}
           </div>
 
+          {view === 'daily' && activeTimer && (
           <div style={{
             display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px',
             background: '#ffffff', border: '1px solid #d9e6dc', borderRadius: '12px',
@@ -7293,7 +7359,8 @@
                   ■ Stop &amp; log
                 </button>
               </>
-            ) : (
+            ) : null}
+            {false && (
               <>
                 <input
                   type="text"
@@ -7316,6 +7383,7 @@
               </>
             )}
           </div>
+          )}
 
           {goldReward && (
           <div className="modal-overlay" onClick={() => setGoldReward(null)} style={{ zIndex: 2000 }}>
